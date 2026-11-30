@@ -7,6 +7,8 @@
 #
 # Uso:  WORKERS=1 ./scripts/aws/provision-ec2.sh
 set -euo pipefail
+export MSYS_NO_PATHCONV=1   # Git Bash en Windows: no convertir argumentos que empiezan con /
+winpath() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else echo "$1"; fi; }
 
 AWS_REGION="${AWS_REGION:-us-east-1}"
 export AWS_DEFAULT_REGION="$AWS_REGION"
@@ -56,7 +58,7 @@ launch() {
     --security-group-ids "$SG_ID" --iam-instance-profile Name="$PROFILE" \
     --metadata-options HttpTokens=required,HttpPutResponseHopLimit=2,HttpEndpoint=enabled \
     --block-device-mappings 'DeviceName=/dev/xvda,Ebs={VolumeSize=20,VolumeType=gp3}' \
-    --user-data "file://$DIR/user-data.sh" \
+    --user-data "file://$(winpath "$DIR/user-data.sh")" \
     --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=$name},{Key=SwarmRole,Value=$role},{Key=Proyecto,Value=EP3}]" \
     --query 'Instances[0].InstanceId' --output text
 }

@@ -6,6 +6,8 @@
 #
 # Uso:  EC2_HOST=<ip_publica_manager> ./scripts/aws/provision-apigateway.sh
 set -euo pipefail
+export MSYS_NO_PATHCONV=1   # Git Bash en Windows: no convertir argumentos que empiezan con /
+winpath() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else echo "$1"; fi; }
 
 AWS_REGION="${AWS_REGION:-us-east-1}"
 export AWS_DEFAULT_REGION="$AWS_REGION"

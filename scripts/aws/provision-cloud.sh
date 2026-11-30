@@ -4,6 +4,8 @@
 #   - DynamoDB: compras-procesadas (on-demand)
 # Se puede ejecutar cuantas veces se quiera: si el recurso existe, solo se actualiza/valida.
 set -euo pipefail
+export MSYS_NO_PATHCONV=1   # Git Bash en Windows: no convertir argumentos que empiezan con /
+winpath() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else echo "$1"; fi; }
 
 AWS_REGION="${AWS_REGION:-us-east-1}"
 QUEUE_NAME="${QUEUE_NAME:-compras-queue}"
@@ -28,7 +30,7 @@ cat > "$ATTRS" <<JSON
   "RedrivePolicy": "{\"deadLetterTargetArn\":\"${DLQ_ARN}\",\"maxReceiveCount\":\"3\"}"
 }
 JSON
-aws sqs set-queue-attributes --queue-url "$QUEUE_URL" --attributes "file://$ATTRS"
+aws sqs set-queue-attributes --queue-url "$QUEUE_URL" --attributes "file://$(winpath "$ATTRS")"
 rm -f "$ATTRS"
 
 echo "==> DynamoDB: $TABLE_NAME"
