@@ -1,0 +1,113 @@
+# =====================================================================
+#  Sistema completo en LOCAL (docker compose)
+#  Requiere los repos clonados lado a lado:
+#     ./ms-usuarios  ./ms-compras  ./eureka-server  ./api-gateway  ./infra-despliegue
+#
+#  cp .env.example .env
+#  docker compose up -d --build
+#  docker compose ps
+#
+#  Endpoints: gateway http://localhost:8080 · eureka http://localhost:8761
+#             ms-usuarios http://localhost:8081 · ms-compras http://localhost:8082 (acceso directo para pruebas)
+# =====================================================================
+name: sistema-videojuegos
+
+x-java-common: &java-common
+  restart: unless-stopped
+  networks: [backend]
+  deploy:
+    resources:
+      limits:
+        memory: 512M
+
+services:
+  # ---------------- Bases de datos (una por microservicio) ----------------
+  mysql-usuarios:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-rootpass123}
+      MYSQL_DATABASE: bd_usuarios
+      MYSQL_USER: usuarios_app
+      MYSQL_PASSWORD: ${DB_PASSWORD:-apppass123}
+    volumes: [mysql_usuarios:/var/lib/mysql]
+    networks: [backend]
+    healthcheck: &mysql-health
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  mysql-compras:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-rootpass123}
+      MYSQL_DATABASE: bd_compras
+      MYSQL_USER: compras_app
+      MYSQL_PASSWORD: ${DB_PASSWORD:-apppass123}
+    volumes: [mysql_compras:/var/lib/mysql]
+    networks: [backend]
+    healthcheck: *mysql-health
+
+  # ---------------- Service discovery ----------------
+  eureka-server:
+    <<: *java-common
+    build: ../eureka-server
+    image: ${DOCKERHUB_USERNAME:-local}/eureka-server:${TAG:-latest}
+    ports: ["8761:8761"]
+
+  # ---------------- Microservicios ----------------
+  ms-usuarios:
+    <<: *java-common
+    build: ../ms-usuarios
+    image: ${DOCKERHUB_USERNAME:-local}/ms-usuarios:${TAG:-latest}
+    ports: ["8081:8081"]
+    environment:
+      DB_URL: jdbc:mysql://mysql-usuarios:3306/bd_usuarios?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+      DB_USERNAME: usuarios_app
+      DB_PASSWORD: ${DB_PASSWORD:-apppass123}
+      JWT_SECRET: ${JWT_SECRET:-dev-secret-cambiar-en-produccion-0123456789}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin123}
+      EUREKA_URL: http://eureka-server:8761/eureka
+    depends_on:
+      mysql-usuarios: { condition: service_healthy }
+      eureka-server: { condition: service_healthy }
+
+  ms-compras:
+    <<: *java-common
+    build: ../ms-compras
+    image: ${DOCKERHUB_USERNAME:-local}/ms-compras:${TAG:-latest}
+    ports: ["8082:8082"]
+    environment:
+      DB_URL: jdbc:mysql://mysql-compras:3306/bd_compras?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+      DB_USERNAME: compras_app
+      DB_PASSWORD: ${DB_PASSWORD:-apppass123}
+      JWT_SECRET: ${JWT_SECRET:-dev-secret-cambiar-en-produccion-0123456789}
+      EUREKA_URL: http://eureka-server:8761/eureka
+      AWS_SQS_ENABLED: ${AWS_SQS_ENABLED:-false}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
+    depends_on:
+      mysql-compras: { condition: service_healthy }
+      ms-usuarios: { condition: service_healthy }
+
+  # ---------------- Entrada unica ----------------
+  api-gateway:
+    <<: *java-common
+    build: ../api-gateway
+    image: ${DOCKERHUB_USERNAME:-local}/api-gateway:${TAG:-latest}
+    ports: ["8080:8080"]
+    environment:
+      JWT_SECRET: ${JWT_SECRET:-dev-secret-cambiar-en-produccion-0123456789}
+      EUREKA_URL: http://eureka-server:8761/eureka
+    depends_on:
+      eureka-server: { condition: service_healthy }
+
+volumes:
+  mysql_usuarios:
+  mysql_compras:
+
+networks:
+  backend:
+    driver: bridge

@@ -1,0 +1,114 @@
+# Pipeline de infraestructura y despliegue del sistema completo
+#  1. validate        : valida la sintaxis de docker-compose.yml, docker-stack.yml y los scripts
+#  2. provision-cloud : crea/valida en AWS la cola SQS + DLQ y la tabla DynamoDB (IaC con AWS CLI)
+#  3. deploy-swarm    : copia el stack al manager EC2, carga los Docker secrets y hace "docker stack deploy"
+#  4. e2e             : prueba de extremo a extremo contra el gateway publicado
+#
+# Secrets: DOCKERHUB_USERNAME, EC2_HOST, EC2_USER, EC2_SSH_KEY,
+#          JWT_SECRET, DB_PASSWORD, DB_ROOT_PASSWORD, ADMIN_PASSWORD,
+#          AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN
+name: Deploy sistema (Docker Swarm en AWS)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag de las imagenes a desplegar'
+        default: 'latest'
+
+env:
+  AWS_REGION: us-east-1
+  STACK_NAME: sistema
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validar docker-stack.yml
+        env:
+          DOCKERHUB_USERNAME: validacion
+        run: docker compose -f docker-stack.yml config --quiet
+      - name: Validar sintaxis de scripts
+        run: for f in $(find scripts -name '*.sh'); do bash -n "$f" && echo "OK $f"; done
+
+  provision-cloud:
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: SQS (cola + DLQ) y DynamoDB
+        run: ./scripts/aws/provision-cloud.sh
+
+  deploy-swarm:
+    needs: provision-cloud
+    runs-on: ubuntu-latest
+    environment: produccion
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Copiar stack y scripts al manager
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          source: "docker-stack.yml,scripts/swarm,scripts/test"
+          target: "~/infra"
+
+      - name: Secrets + docker stack deploy
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          TAG: ${{ github.event.inputs.tag || 'latest' }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          DB_ROOT_PASSWORD: ${{ secrets.DB_ROOT_PASSWORD }}
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          envs: DOCKERHUB_USERNAME,TAG,JWT_SECRET,DB_PASSWORD,DB_ROOT_PASSWORD,ADMIN_PASSWORD
+          command_timeout: 15m
+          script: |
+            set -e
+            cd ~/infra
+            chmod +x scripts/swarm/*.sh scripts/test/*.sh
+            if [ "$(docker info --format '{{.Swarm.LocalNodeState}}')" != "active" ]; then
+              bash scripts/swarm/init-manager.sh
+            fi
+            bash scripts/swarm/create-secrets.sh
+            bash scripts/swarm/deploy-stack.sh
+            bash scripts/swarm/status.sh
+
+  e2e:
+    needs: deploy-swarm
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Esperar al gateway
+        run: |
+          for i in $(seq 1 40); do
+            curl -fs "http://${{ secrets.EC2_HOST }}:8080/actuator/health" | grep -q UP && exit 0
+            echo "Esperando gateway ($i)..."; sleep 15
+          done
+          exit 1
+      - name: Prueba de extremo a extremo
+        env:
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+        run: bash scripts/test/e2e.sh "http://${{ secrets.EC2_HOST }}:8080"

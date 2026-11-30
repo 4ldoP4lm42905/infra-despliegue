@@ -1,0 +1,183 @@
+# =====================================================================
+#  Stack de Docker Swarm (produccion en AWS EC2)
+#
+#  Diferencias con docker-compose.yml:
+#   - Solo imagenes publicadas (Swarm no hace "build"): <DOCKERHUB_USERNAME>/<servicio>:<TAG>
+#   - Bloque deploy: replicas, rolling update con rollback, restart policy, limites, placement
+#   - Red overlay multi-host con subred fija (10.20.0.0/16) para el registro en Eureka
+#   - Credenciales como Docker secrets (cifradas en el Raft log, montadas en /run/secrets)
+#   - Solo api-gateway (8080), eureka (8761) y visualizer (8090) publican puertos
+#
+#  Despliegue:  export DOCKERHUB_USERNAME=... TAG=latest
+#               docker stack deploy -c docker-stack.yml --with-registry-auth sistema
+# =====================================================================
+version: "3.9"
+
+x-java-env: &java-env
+  EUREKA_URL: http://eureka-server:8761/eureka
+  SPRING_CLOUD_INETUTILS_PREFERREDNETWORKS: "10.20."
+  JAVA_OPTS: "-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError"
+
+x-java-deploy: &java-deploy
+  replicas: 2
+  update_config:
+    parallelism: 1            # actualiza una replica a la vez
+    delay: 15s
+    order: start-first        # levanta la nueva antes de bajar la vieja => sin downtime
+    failure_action: rollback  # si la nueva no queda healthy, vuelve a la version anterior
+    monitor: 60s
+  rollback_config:
+    parallelism: 1
+    order: start-first
+  restart_policy:
+    condition: any
+    delay: 10s
+    window: 60s
+  resources:
+    limits:
+      cpus: "0.75"
+      memory: 512M
+    reservations:
+      memory: 256M
+
+x-mysql-deploy: &mysql-deploy
+  replicas: 1
+  placement:
+    constraints:
+      - node.labels.db == true   # la BD queda fija en el nodo que tiene el volumen
+  restart_policy:
+    condition: any
+    delay: 5s
+  resources:
+    limits:
+      memory: 768M
+
+services:
+  # ---------------- Bases de datos ----------------
+  mysql-usuarios:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: bd_usuarios
+      MYSQL_USER: usuarios_app
+      MYSQL_PASSWORD_FILE: /run/secrets/DB_PASSWORD
+      MYSQL_ROOT_PASSWORD_FILE: /run/secrets/DB_ROOT_PASSWORD
+    secrets:
+      - { source: db_password, target: DB_PASSWORD }
+      - { source: db_root_password, target: DB_ROOT_PASSWORD }
+    volumes: [mysql_usuarios:/var/lib/mysql]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$(cat /run/secrets/DB_ROOT_PASSWORD)\" --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    deploy: *mysql-deploy
+
+  mysql-compras:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: bd_compras
+      MYSQL_USER: compras_app
+      MYSQL_PASSWORD_FILE: /run/secrets/DB_PASSWORD
+      MYSQL_ROOT_PASSWORD_FILE: /run/secrets/DB_ROOT_PASSWORD
+    secrets:
+      - { source: db_password, target: DB_PASSWORD }
+      - { source: db_root_password, target: DB_ROOT_PASSWORD }
+    volumes: [mysql_compras:/var/lib/mysql]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$(cat /run/secrets/DB_ROOT_PASSWORD)\" --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    deploy: *mysql-deploy
+
+  # ---------------- Service discovery ----------------
+  eureka-server:
+    image: ${DOCKERHUB_USERNAME:?definir DOCKERHUB_USERNAME}/eureka-server:${TAG:-latest}
+    ports: ["8761:8761"]
+    environment:
+      JAVA_OPTS: "-XX:MaxRAMPercentage=75"
+    networks: [backend]
+    deploy:
+      replicas: 1
+      placement:
+        constraints: [node.role == manager]
+      restart_policy: { condition: any, delay: 5s }
+      resources:
+        limits: { memory: 384M }
+
+  # ---------------- Microservicios ----------------
+  ms-usuarios:
+    image: ${DOCKERHUB_USERNAME}/ms-usuarios:${TAG:-latest}
+    environment:
+      <<: *java-env
+      DB_URL: jdbc:mysql://mysql-usuarios:3306/bd_usuarios?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+      DB_USERNAME: usuarios_app
+    secrets:
+      - { source: jwt_secret, target: JWT_SECRET }
+      - { source: db_password, target: DB_PASSWORD }
+      - { source: admin_password, target: ADMIN_PASSWORD }
+    networks: [backend]
+    deploy: *java-deploy
+
+  ms-compras:
+    image: ${DOCKERHUB_USERNAME}/ms-compras:${TAG:-latest}
+    environment:
+      <<: *java-env
+      DB_URL: jdbc:mysql://mysql-compras:3306/bd_compras?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+      DB_USERNAME: compras_app
+      AWS_SQS_ENABLED: "true"
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_SQS_QUEUE_NAME: compras-queue
+    secrets:
+      - { source: jwt_secret, target: JWT_SECRET }
+      - { source: db_password, target: DB_PASSWORD }
+    networks: [backend]
+    deploy: *java-deploy
+
+  # ---------------- Entrada unica (routing mesh en el puerto 8080 de TODOS los nodos) ----------------
+  api-gateway:
+    image: ${DOCKERHUB_USERNAME}/api-gateway:${TAG:-latest}
+    ports: ["8080:8080"]
+    environment:
+      <<: *java-env
+    secrets:
+      - { source: jwt_secret, target: JWT_SECRET }
+    networks: [backend]
+    deploy: *java-deploy
+
+  # ---------------- Vista grafica del cluster (para la demo de escalado) ----------------
+  visualizer:
+    image: dockersamples/visualizer:latest
+    ports: ["8090:8080"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    deploy:
+      replicas: 1
+      placement:
+        constraints: [node.role == manager]
+      resources:
+        limits: { memory: 128M }
+
+networks:
+  backend:
+    driver: overlay
+    attachable: true
+    ipam:
+      config:
+        - subnet: 10.20.0.0/16
+
+volumes:
+  mysql_usuarios:
+  mysql_compras:
+
+secrets:
+  jwt_secret:
+    external: true
+  db_password:
+    external: true
+  db_root_password:
+    external: true
+  admin_password:
+    external: true
