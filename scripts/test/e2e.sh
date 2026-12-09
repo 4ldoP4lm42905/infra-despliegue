@@ -13,6 +13,7 @@ ESPERA_PROCESADA="${ESPERA_PROCESADA:-90}"
 OK=0; FAIL=0
 
 json() { sed -n "s/.*\"$1\":\"\{0,1\}\([^\",}]*\)\"\{0,1\}.*/\1/p" | head -n1; }
+primer_id() { grep -o '"id":[0-9]*' | head -n1 | cut -d: -f2; }   # id de primer nivel (la compra trae el videojuego anidado)
 check() { if [ "$2" = "$3" ]; then echo "  [OK]   $1"; OK=$((OK+1)); else echo "  [FAIL] $1 (esperado $3, obtenido $2)"; FAIL=$((FAIL+1)); fi; }
 code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
 
@@ -39,10 +40,11 @@ echo "     usuario $EMAIL (id $UID_USR)"
 echo "3) Autorizacion por rol"
 check "USER no puede borrar usuarios -> 403" "$(code -X DELETE "$GW/api/usuarios/1" -H "Authorization: Bearer $TOKEN")" 403
 
-echo "4) Compra: gateway -> ms-compras -> ms-usuarios (JWT propagado) -> MySQL -> SQS"
+echo "4) Catalogo y compra: gateway -> ms-compras -> ms-usuarios (JWT propagado) -> MySQL -> SQS"
+check "GET /api/videojuegos (catalogo) -> 200" "$(code "$GW/api/videojuegos" -H "Authorization: Bearer $TOKEN")" 200
 COMPRA=$(curl -s -X POST "$GW/api/compras" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"idVideojuego":10,"montoTotal":24990}')
-ID=$(echo "$COMPRA" | json id)
+  -d '{"idVideojuego":1,"cantidad":1}')
+ID=$(echo "$COMPRA" | primer_id)
 check "compra creada en estado PENDIENTE" "$(echo "$COMPRA" | json estado)" PENDIENTE
 echo "     compra id=$ID"
 

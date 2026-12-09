@@ -17,7 +17,7 @@ seq 1 "$N" | xargs -P "$C" -I{} sh -c '
   if [ $(( {} % 4 )) -eq 0 ]; then
     curl -s -o /dev/null -w "%{http_code} %{time_total}\n" -X POST "$0/api/compras" \
       -H "Authorization: Bearer $1" -H "Content-Type: application/json" \
-      -d "{\"idUsuario\":1,\"idVideojuego\":{},\"montoTotal\":1990}"
+      -d "{\"idUsuario\":1,\"idVideojuego\":$(( {} % 5 + 1 )),\"cantidad\":1}"
   else
     curl -s -o /dev/null -w "%{http_code} %{time_total}\n" "$0/api/usuarios" -H "Authorization: Bearer $1"
   fi' "$GW" "$TOKEN" > /tmp/carga.txt
