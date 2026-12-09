@@ -7,11 +7,18 @@
 # Secrets: DOCKERHUB_USERNAME, EC2_HOST, EC2_USER, EC2_SSH_KEY,
 #          JWT_SECRET, DB_PASSWORD, DB_ROOT_PASSWORD, ADMIN_PASSWORD,
 #          AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN
+#
+# Estrategia de ramas (Git Flow simplificado):
+#   feature/*  -> Pull Request a develop : solo build + tests (integracion continua)
+#   develop    -> push                   : build + tests
+#   main       -> Pull Request desde develop y push/merge : build + tests + imagen + provision cloud + deploy en AWS
 name: Deploy sistema (Docker Swarm en AWS)
 
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
   workflow_dispatch:
     inputs:
       tag:
@@ -36,6 +43,7 @@ jobs:
 
   provision-cloud:
     needs: validate
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
