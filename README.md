@@ -17,6 +17,9 @@ que despliega el sistema completo.
 
 ## Arquitectura
 
+Diagrama editable en Draw.io: [`docs/arquitectura.drawio`](docs/arquitectura.drawio) (páginas *Arquitectura* y *Modelo de datos*).
+Guía de la evaluación final: [`docs/guia-eft.md`](docs/guia-eft.md). Colección Postman: [`postman/`](postman/).
+
 ```
                          ┌──────────────────── AWS (us-east-1) ─────────────────────────────────────┐
                          │                                                                          │
@@ -155,7 +158,10 @@ docker service logs sistema_api-gateway --since 2m 2>/dev/null | grep -o 'destin
 Las réplicas nuevas se registran en Eureka (~10 s) y el gateway empieza a repartirles tráfico; al bajar,
 Eureka las expulsa en ≤10 s (self-preservation desactivado) y el `retry(2)` del gateway cubre el intervalo.
 
-## 6. Pruebas end-to-end (IE14, IE15)
+## 6. Pruebas end-to-end
+
+Reinicio de datos de compras (una vez, al pasar a la versión EFT): `scripts/swarm/reset-bd-compras.sh` (en el manager) y `scripts/aws/reset-dynamodb.sh`.
+
 
 ```bash
 ADMIN_PASSWORD=... ./scripts/test/e2e.sh http://<IP_MANAGER>:8080
